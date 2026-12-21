@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.bluetooth.BluetoothA2dp;
 import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothClass;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothProfile;
 import android.content.BroadcastReceiver;
@@ -12,17 +13,23 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.text.TextUtils;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
 import android.widget.BaseAdapter;
 import android.widget.Button;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
@@ -43,7 +50,16 @@ import java.util.Set;
  */
 public class MainActivity extends Activity {
 
+    /** Escala da interface (1.0 = tamanho original do Fire TV). Aumente para tudo ficar maior. */
+    private static final float UI_SCALE = 1.25f;
+
     private static final int REQ_LOCATION = 1;
+
+    private static final int COLOR_GREEN = Color.rgb(46, 160, 90);
+    private static final int COLOR_GREEN_TEXT = Color.rgb(102, 217, 140);
+    private static final int COLOR_BLUE = Color.rgb(21, 101, 192);
+    private static final int COLOR_ORANGE = Color.rgb(230, 140, 20);
+    private static final int COLOR_MUTED = Color.rgb(170, 180, 195);
 
     private BluetoothAdapter adapter;
     private BluetoothA2dp a2dp;
@@ -57,6 +73,13 @@ public class MainActivity extends Activity {
     private Button scanButton;
 
     // ---------------------------------------------------------------- ciclo de vida
+
+    @Override
+    protected void attachBaseContext(Context base) {
+        Configuration c = new Configuration(base.getResources().getConfiguration());
+        c.densityDpi = Math.round(c.densityDpi * UI_SCALE);
+        super.attachBaseContext(base.createConfigurationContext(c));
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -121,18 +144,18 @@ public class MainActivity extends Activity {
     private void buildUi() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(48), dp(32), dp(48), dp(24));
+        root.setPadding(dp(40), dp(24), dp(40), dp(16));
         root.setBackgroundColor(Color.rgb(18, 22, 30));
 
         TextView title = new TextView(this);
         title.setText("Bluetooth");
-        title.setTextSize(30);
+        title.setTextSize(26);
         title.setTextColor(Color.WHITE);
         root.addView(title);
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(0, dp(16), 0, dp(8));
+        row.setPadding(0, dp(12), 0, dp(6));
 
         scanButton = new Button(this);
         scanButton.setText("Buscar novos");
@@ -156,9 +179,9 @@ public class MainActivity extends Activity {
         root.addView(row);
 
         status = new TextView(this);
-        status.setTextSize(16);
-        status.setTextColor(Color.rgb(170, 180, 195));
-        status.setPadding(0, 0, 0, dp(8));
+        status.setTextSize(14);
+        status.setTextColor(COLOR_MUTED);
+        status.setPadding(0, 0, 0, dp(6));
         root.addView(status);
 
         listAdapter = new DeviceAdapter();
@@ -185,9 +208,9 @@ public class MainActivity extends Activity {
 
         TextView hint = new TextView(this);
         hint.setText("OK: conectar / desconectar / parear   |   Segurar OK ou botão Menu: mais opções");
-        hint.setTextSize(14);
+        hint.setTextSize(12);
         hint.setTextColor(Color.rgb(120, 130, 145));
-        hint.setPadding(0, dp(8), 0, 0);
+        hint.setPadding(0, dp(6), 0, 0);
         root.addView(hint);
 
         setContentView(root);
@@ -212,22 +235,57 @@ public class MainActivity extends Activity {
         @Override
         public View getView(int position, View convertView, ViewGroup parent) {
             BluetoothDevice d = items.get(position);
-            LinearLayout box = new LinearLayout(MainActivity.this);
-            box.setOrientation(LinearLayout.VERTICAL);
-            box.setPadding(dp(16), dp(12), dp(16), dp(12));
+            boolean connected = isConnected(d);
+
+            LinearLayout row = new LinearLayout(MainActivity.this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(16), dp(6), dp(16), dp(6));
+            row.setMinimumHeight(dp(44));
+
+            ImageView icon = new ImageView(MainActivity.this);
+            icon.setImageResource(iconFor(d));
+            icon.setColorFilter(connected ? COLOR_GREEN_TEXT : Color.WHITE);
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(24), dp(24));
+            ilp.rightMargin = dp(14);
+            row.addView(icon, ilp);
 
             TextView name = new TextView(MainActivity.this);
             name.setText(displayName(d));
-            name.setTextSize(22);
+            name.setTextSize(17);
             name.setTextColor(Color.WHITE);
-            box.addView(name);
+            name.setSingleLine(true);
+            name.setEllipsize(TextUtils.TruncateAt.END);
+            row.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-            TextView sub = new TextView(MainActivity.this);
-            sub.setText(subtitle(d));
-            sub.setTextSize(15);
-            sub.setTextColor(isConnected(d) ? Color.rgb(102, 217, 140) : Color.rgb(170, 180, 195));
-            box.addView(sub);
-            return box;
+            TextView chip = new TextView(MainActivity.this);
+            chip.setTextSize(13);
+            chip.setTypeface(Typeface.DEFAULT_BOLD);
+            chip.setTextColor(Color.WHITE);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(dp(12), dp(3), dp(12), dp(3));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(dp(14));
+            int bs = d.getBondState();
+            if (connected) {
+                chip.setText("Conectado");
+                bg.setColor(COLOR_GREEN);
+            } else if (bs == BluetoothDevice.BOND_BONDING) {
+                chip.setText("Pareando…");
+                bg.setColor(COLOR_ORANGE);
+            } else if (bs == BluetoothDevice.BOND_BONDED) {
+                chip.setText("Pareado");
+                bg.setColor(Color.argb(70, 255, 255, 255));
+            } else {
+                chip.setText("Disponível");
+                bg.setColor(COLOR_BLUE);
+            }
+            chip.setBackground(bg);
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            clp.leftMargin = dp(12);
+            row.addView(chip, clp);
+            return row;
         }
     }
 
@@ -242,35 +300,95 @@ public class MainActivity extends Activity {
         return a2dp != null && a2dp.getConnectedDevices().contains(d);
     }
 
-    private String subtitle(BluetoothDevice d) {
-        int bs = d.getBondState();
-        if (bs == BluetoothDevice.BOND_BONDING) return "Pareando…";
-        if (bs == BluetoothDevice.BOND_BONDED) {
-            return isConnected(d)
-                    ? "● Conectado (áudio) — OK para desconectar"
-                    : "Pareado — OK para conectar";
+    private boolean isAmazonRemote(BluetoothDevice d) {
+        String n = displayName(d).toLowerCase();
+        return n.contains("fire tv remote") || n.startsWith("amazon");
+    }
+
+    /** 0 = conectado, 1 = pareado, 2 = disponível (busca), 3 = controles da Amazon. */
+    private int rank(BluetoothDevice d) {
+        if (isConnected(d)) return 0;
+        if (isAmazonRemote(d)) return 3;
+        if (d.getBondState() == BluetoothDevice.BOND_BONDED) return 1;
+        return 2;
+    }
+
+    private int iconFor(BluetoothDevice d) {
+        if (isAmazonRemote(d)) return R.drawable.ic_remote;
+
+        BluetoothClass c = d.getBluetoothClass();
+        if (c != null) {
+            int dev = c.getDeviceClass();
+            switch (dev) {
+                case BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET:
+                case BluetoothClass.Device.AUDIO_VIDEO_HANDSFREE:
+                case BluetoothClass.Device.AUDIO_VIDEO_HEADPHONES:
+                    return R.drawable.ic_headphones;
+                case BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER:
+                case BluetoothClass.Device.AUDIO_VIDEO_PORTABLE_AUDIO:
+                case BluetoothClass.Device.AUDIO_VIDEO_HIFI_AUDIO:
+                case BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO:
+                    return R.drawable.ic_speaker;
+                case BluetoothClass.Device.AUDIO_VIDEO_VIDEO_MONITOR:
+                case BluetoothClass.Device.AUDIO_VIDEO_VIDEO_DISPLAY_AND_LOUDSPEAKER:
+                case BluetoothClass.Device.AUDIO_VIDEO_SET_TOP_BOX:
+                    return R.drawable.ic_tv;
+                default:
+                    break;
+            }
+            int kb = BluetoothClass.Device.PERIPHERAL_KEYBOARD;
+            switch (c.getMajorDeviceClass()) {
+                case BluetoothClass.Device.Major.PERIPHERAL:
+                    return (dev & kb) == kb ? R.drawable.ic_keyboard : R.drawable.ic_remote;
+                case BluetoothClass.Device.Major.PHONE:
+                    return R.drawable.ic_phone;
+                case BluetoothClass.Device.Major.COMPUTER:
+                    return R.drawable.ic_tv;
+                default:
+                    break;
+            }
         }
-        return "Disponível — OK para parear";
+
+        String n = displayName(d).toLowerCase();
+        if (n.contains("tv") || n.contains("crystal") || n.contains("uhd")) return R.drawable.ic_tv;
+        if (n.contains("kit") || n.contains("speaker") || n.contains("soundbar")
+                || n.contains("groove") || n.contains("box")) return R.drawable.ic_speaker;
+        return R.drawable.ic_bluetooth;
     }
 
     private void refresh() {
+        BluetoothDevice selected = null;
+        if (list != null) {
+            int p = list.getSelectedItemPosition();
+            if (p >= 0 && p < items.size()) selected = items.get(p);
+        }
+
         items.clear();
         if (adapter != null && adapter.isEnabled()) {
             Set<BluetoothDevice> bonded = adapter.getBondedDevices();
-            List<BluetoothDevice> sorted = new ArrayList<>();
-            if (bonded != null) sorted.addAll(bonded);
-            Collections.sort(sorted, new Comparator<BluetoothDevice>() {
+            if (bonded != null) items.addAll(bonded);
+            for (BluetoothDevice d : found) {
+                if (d.getBondState() != BluetoothDevice.BOND_BONDED && !items.contains(d)) {
+                    items.add(d);
+                }
+            }
+            Collections.sort(items, new Comparator<BluetoothDevice>() {
                 @Override
                 public int compare(BluetoothDevice a, BluetoothDevice b) {
+                    int ra = rank(a);
+                    int rb = rank(b);
+                    if (ra != rb) return ra < rb ? -1 : 1;
                     return displayName(a).compareToIgnoreCase(displayName(b));
                 }
             });
-            items.addAll(sorted);
-            for (BluetoothDevice d : found) {
-                if (d.getBondState() != BluetoothDevice.BOND_BONDED) items.add(d);
-            }
         }
         if (listAdapter != null) listAdapter.notifyDataSetChanged();
+
+        // mantém o foco no mesmo aparelho quando a lista é reordenada
+        if (list != null && selected != null) {
+            int i = items.indexOf(selected);
+            if (i >= 0) list.setSelection(i);
+        }
     }
 
     // ---------------------------------------------------------------- ações
