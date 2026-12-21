@@ -11,10 +11,10 @@ Gerenciador de Bluetooth para Fire TV, feito para o controle remoto. Lista os ap
 
 ## Instalar no Fire TV
 
-No Downloader, digite a URL (troque SEU_USUARIO e SEU_REPO):
+No Downloader, digite a URL:
 
 ```
-https://github.com/SEU_USUARIO/SEU_REPO/releases/download/latest/FireBluetooth.apk
+https://github.com/paarkiess/Fire-Bluetooth/releases/download/latest/FireBluetooth.apk
 ```
 
 Instale. O app "Bluetooth" aparece na lista de apps e pode ser colocado no Monet.
