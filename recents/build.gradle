@@ -10,8 +10,8 @@ android {
         applicationId 'br.firebt.recents'
         minSdk 22
         targetSdk 28
-        versionCode 1
-        versionName '1.0'
+        versionCode 4
+        versionName '1.3'
     }
 
     signingConfigs {

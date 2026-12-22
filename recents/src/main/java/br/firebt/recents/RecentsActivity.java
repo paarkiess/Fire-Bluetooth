@@ -3,19 +3,16 @@ package br.firebt.recents;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
-import android.app.usage.UsageStats;
-import android.app.usage.UsageStatsManager;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.ApplicationInfo;
-import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -32,24 +29,17 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 /**
- * Recentes: lista os apps que foram abertos e ainda não foram parados, com seleção múltipla,
- * e força a parada de todos os marcados automaticamente pelo serviço de acessibilidade.
+ * Recentes: lista os apps abertos e ainda não parados, em seções, com seleção múltipla,
+ * e força a parada dos marcados automaticamente pelo serviço de acessibilidade.
  *
- * A lista vem de três fontes combinadas:
- *  - apps que NÃO estão no estado "parado" (ApplicationInfo.FLAG_STOPPED), que é exatamente
- *    o estado que "Forçar a interrupção" restaura;
- *  - o registro do serviço de acessibilidade (qual app foi para a frente e quando);
- *  - o acesso de uso do Android, se estiver liberado.
+ * Teclas: OK marca/desmarca. Segurar OK, Play/Pausa ou Menu (sobre um app) protege/desprotege.
+ * Menu fora de um app força a parada dos marcados.
  */
 public class RecentsActivity extends Activity {
 
@@ -58,40 +48,57 @@ public class RecentsActivity extends Activity {
 
     private static final int COLOR_GREEN = Color.rgb(46, 160, 90);
     private static final int COLOR_GREEN_TEXT = Color.rgb(102, 217, 140);
+    private static final int COLOR_BLUE = Color.rgb(21, 101, 192);
     private static final int COLOR_ORANGE = Color.rgb(230, 140, 20);
     private static final int COLOR_MUTED = Color.rgb(170, 180, 195);
     private static final int COLOR_ACTION = Color.rgb(130, 190, 255);
     private static final int COLOR_RED = Color.rgb(255, 128, 118);
     private static final int COLOR_AMBER = Color.rgb(255, 202, 90);
+    private static final int COLOR_CHIP = Color.argb(70, 255, 255, 255);
 
     private static final int A_FORCE = 0;
-    private static final int A_QUICK = 1;
-    private static final int A_SELECT = 2;
-    private static final int A_SYSTEM = 3;
-    private static final int A_DIAG = 4;
-    private static final int A_ACCESS = 5;
-    private static final int A_USAGE = 6;
-    private static final int A_COUNT = 7;
+    private static final int A_CLEAN = 1;
+    private static final int A_QUICK = 2;
+    private static final int A_SELECT = 3;
+    private static final int A_SYSTEM = 4;
+    private static final int A_DIAG = 5;
+    private static final int A_ACCESS = 6;
+    private static final int A_USAGE = 7;
+    private static final int A_COUNT = 8;
 
-    private static class AppItem {
-        String pkg;
-        String label;
-        long last;
-        boolean system;
-        boolean running;
-        ApplicationInfo info;
-        Drawable icon;
+    private static final int T_APP = 0;
+    private static final int T_HEADER = 1;
+    private static final int T_ACTION = 2;
+
+    private static class Row {
+        int type;
+        AppScanner.AppEntry app;
+        String text;
+        int action;
     }
 
-    private final List<AppItem> apps = new ArrayList<>();
+    private final List<AppScanner.AppEntry> apps = new ArrayList<>();
+    private final List<Row> rows = new ArrayList<>();
     private final Set<String> selected = new LinkedHashSet<>();
-    private boolean showSystem;
+
+    private boolean showAll;
     private boolean usageAvailable;
+    private boolean preselect = true;
+    private boolean firstFocus = true;
+    private int restartedCount;
     private String report = "";
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable reloadRun = new Runnable() {
+        @Override
+        public void run() {
+            reload();
+        }
+    };
 
     private ListView list;
     private TextView status;
-    private Rows rows;
+    private RowsAdapter adapter;
 
     // ---------------------------------------------------------------- ciclo de vida
 
@@ -112,10 +119,25 @@ public class RecentsActivity extends Activity {
     protected void onResume() {
         super.onResume();
         String r = AppKillerService.takeReport();
-        if (r != null) report = r;
+        if (r != null) {
+            report = r;
+            preselect = true;
+        }
         reload();
+        if (r != null) {
+            // o sistema pode religar apps logo depois de parados: confere de novo
+            handler.removeCallbacks(reloadRun);
+            handler.postDelayed(reloadRun, 3000);
+            handler.postDelayed(reloadRun, 9000);
+        }
         String dump = AppKillerService.takeDump();
         if (dump != null) showDump(dump);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        handler.removeCallbacks(reloadRun);
     }
 
     // ---------------------------------------------------------------- interface
@@ -143,11 +165,11 @@ public class RecentsActivity extends Activity {
         status.setPadding(0, 0, 0, dp(8));
         root.addView(status);
 
-        rows = new Rows();
+        adapter = new RowsAdapter();
         list = new ListView(this);
-        list.setAdapter(rows);
-        list.setSelector(new ColorDrawable(Color.argb(110, 33, 150, 243)));
-        list.setDivider(new ColorDrawable(Color.argb(40, 255, 255, 255)));
+        list.setAdapter(adapter);
+        list.setSelector(new ColorDrawable(Color.argb(160, 33, 150, 243)));
+        list.setDivider(new ColorDrawable(Color.argb(30, 255, 255, 255)));
         list.setDividerHeight(1);
         list.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             @Override
@@ -155,11 +177,21 @@ public class RecentsActivity extends Activity {
                 onRowClick(position);
             }
         });
+        list.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
+            @Override
+            public boolean onItemLongClick(AdapterView<?> parent, View view, int position, long id) {
+                if (position < 0 || position >= rows.size()) return false;
+                Row r = rows.get(position);
+                if (r.type != T_APP) return false;
+                toggleProtect(r.app);
+                return true;
+            }
+        });
         root.addView(list, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         TextView hint = new TextView(this);
-        hint.setText("OK: marcar / desmarcar   |   Botão Menu: forçar parada nos marcados");
+        hint.setText("OK: marcar   |   Segurar OK, Play/Pausa ou Menu: proteger   |   Menu nas ações: forçar parada");
         hint.setTextSize(12);
         hint.setTextColor(Color.rgb(120, 130, 145));
         hint.setPadding(0, dp(6), 0, 0);
@@ -169,15 +201,15 @@ public class RecentsActivity extends Activity {
         list.requestFocus();
     }
 
-    private class Rows extends BaseAdapter {
+    private class RowsAdapter extends BaseAdapter {
         @Override
         public int getCount() {
-            return apps.size() + A_COUNT;
+            return rows.size();
         }
 
         @Override
         public Object getItem(int position) {
-            return position < apps.size() ? apps.get(position) : null;
+            return rows.get(position);
         }
 
         @Override
@@ -186,9 +218,21 @@ public class RecentsActivity extends Activity {
         }
 
         @Override
+        public boolean areAllItemsEnabled() {
+            return false;
+        }
+
+        @Override
+        public boolean isEnabled(int position) {
+            return rows.get(position).type != T_HEADER;
+        }
+
+        @Override
         public View getView(int position, View convertView, ViewGroup parent) {
-            if (position < apps.size()) return appRow(apps.get(position));
-            return actionRow(position - apps.size());
+            Row r = rows.get(position);
+            if (r.type == T_HEADER) return headerRow(r.text);
+            if (r.type == T_APP) return appRow(r.app);
+            return actionRow(r.action);
         }
     }
 
@@ -197,7 +241,7 @@ public class RecentsActivity extends Activity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(16), dp(6) + topPadding, dp(16), dp(6));
-        row.setMinimumHeight(dp(44) + topPadding);
+        row.setMinimumHeight(dp(48) + topPadding);
         return row;
     }
 
@@ -242,27 +286,45 @@ public class RecentsActivity extends Activity {
         row.addView(chip, lp);
     }
 
-    private View appRow(AppItem a) {
+    private View headerRow(String text) {
+        TextView t = new TextView(this);
+        t.setText(text.toUpperCase());
+        t.setTextSize(12);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setTextColor(COLOR_MUTED);
+        t.setPadding(dp(16), dp(16), dp(16), dp(4));
+        return t;
+    }
+
+    private View appRow(AppScanner.AppEntry a) {
         boolean sel = selected.contains(a.pkg);
         LinearLayout row = newRow(0);
-        row.addView(glyph(sel ? R.drawable.ic_check_on : R.drawable.ic_check_off,
-                sel ? COLOR_GREEN_TEXT : COLOR_MUTED));
+        if (a.isProtected) {
+            row.addView(glyph(R.drawable.ic_lock, COLOR_ACTION));
+        } else {
+            row.addView(glyph(sel ? R.drawable.ic_check_on : R.drawable.ic_check_off,
+                    sel ? COLOR_GREEN_TEXT : COLOR_MUTED));
+        }
 
         ImageView appIcon = new ImageView(this);
         if (a.icon == null) a.icon = a.info.loadIcon(getPackageManager());
         appIcon.setImageDrawable(a.icon);
-        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(32), dp(32));
-        ilp.rightMargin = dp(12);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(40), dp(40));
+        ilp.rightMargin = dp(14);
         row.addView(appIcon, ilp);
 
         row.addView(nameView(a.label, sel));
 
-        if (a.running) {
+        if (a.isProtected) addChip(row, "Protegido", COLOR_BLUE);
+        if (a.restarted) {
+            addChip(row, "Reiniciou", COLOR_ORANGE);
+        } else if (a.running) {
             addChip(row, "Rodando", COLOR_GREEN);
         } else if (a.last > 0) {
-            addChip(row, ago(a.last), Color.argb(70, 255, 255, 255));
+            addChip(row, ago(a.last), COLOR_CHIP);
         }
-        if (a.system) addChip(row, "Sistema", Color.argb(70, 255, 255, 255));
+        if (a.system) addChip(row, "Sistema", COLOR_CHIP);
+        if (a.hidden) addChip(row, "Oculto", COLOR_CHIP);
         return row;
     }
 
@@ -270,9 +332,16 @@ public class RecentsActivity extends Activity {
         int n = selected.size();
         switch (action) {
             case A_FORCE: {
-                LinearLayout row = newRow(dp(14));
+                LinearLayout row = newRow(0);
                 row.addView(glyph(R.drawable.ic_kill, COLOR_RED));
-                row.addView(nameView("Forçar parada nos selecionados (" + n + ")", true));
+                row.addView(nameView("Forçar parada nos marcados (" + n + ")", true));
+                return row;
+            }
+            case A_CLEAN: {
+                LinearLayout row = newRow(0);
+                row.addView(glyph(R.drawable.ic_sparkle, COLOR_GREEN_TEXT));
+                row.addView(nameView("Limpar tudo (" + cleanable().size()
+                        + " não protegidos, ignora a seleção)", true));
                 return row;
             }
             case A_QUICK: {
@@ -282,17 +351,17 @@ public class RecentsActivity extends Activity {
                 return row;
             }
             case A_SELECT: {
-                boolean all = !apps.isEmpty() && selected.size() == apps.size();
                 LinearLayout row = newRow(0);
                 row.addView(glyph(R.drawable.ic_check_on, COLOR_ACTION));
-                row.addView(nameView(all ? "Limpar seleção" : "Selecionar todos", false));
+                row.addView(nameView(allSelected() ? "Limpar seleção"
+                        : "Marcar todos (menos protegidos)", false));
                 return row;
             }
             case A_SYSTEM: {
                 LinearLayout row = newRow(0);
                 row.addView(glyph(R.drawable.ic_settings, COLOR_ACTION));
-                row.addView(nameView(showSystem ? "Ocultar apps do sistema"
-                        : "Mostrar apps do sistema", false));
+                row.addView(nameView(showAll ? "Ocultar apps do sistema e ocultos"
+                        : "Mostrar apps do sistema e ocultos", false));
                 return row;
             }
             case A_DIAG: {
@@ -336,118 +405,139 @@ public class RecentsActivity extends Activity {
 
     // ---------------------------------------------------------------- dados
 
-    private Map<String, Long> usageTimes() {
-        Map<String, Long> m = new HashMap<>();
-        try {
-            UsageStatsManager usm = (UsageStatsManager) getSystemService(Context.USAGE_STATS_SERVICE);
-            long now = System.currentTimeMillis();
-            List<UsageStats> l = usm.queryUsageStats(
-                    UsageStatsManager.INTERVAL_DAILY, now - 7L * 24 * 3600 * 1000, now);
-            if (l != null) {
-                for (UsageStats u : l) {
-                    Long old = m.get(u.getPackageName());
-                    if (old == null || u.getLastTimeUsed() > old) {
-                        m.put(u.getPackageName(), u.getLastTimeUsed());
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
+    private boolean allSelected() {
+        int selectable = 0;
+        for (AppScanner.AppEntry a : apps) {
+            if (!a.isProtected) selectable++;
         }
-        return m;
-    }
-
-    private Set<String> runningPackages() {
-        Set<String> s = new HashSet<>();
-        try {
-            ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
-            List<ActivityManager.RunningAppProcessInfo> l = am.getRunningAppProcesses();
-            if (l != null) {
-                for (ActivityManager.RunningAppProcessInfo info : l) {
-                    if (info.pkgList == null) continue;
-                    for (String p : info.pkgList) s.add(p);
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return s;
+        return selectable > 0 && selected.size() >= selectable;
     }
 
     private void reload() {
-        String selPkg = null;
-        int selAction = -1;
+        String focusPkg = null;
+        int focusAction = -1;
         int p = list.getSelectedItemPosition();
-        if (p >= 0 && p < apps.size()) {
-            selPkg = apps.get(p).pkg;
-        } else if (p >= apps.size() && p < apps.size() + A_COUNT) {
-            selAction = p - apps.size();
-        }
-
-        PackageManager pm = getPackageManager();
-        Map<String, ?> seen = getSharedPreferences(AppKillerService.PREFS, MODE_PRIVATE).getAll();
-        Map<String, Long> usage = usageTimes();
-        usageAvailable = !usage.isEmpty();
-        Set<String> running = runningPackages();
-        // só confia na lista de processos se o Fire OS devolver mais do que o próprio app
-        boolean runningReliable = running.size() > 3;
-
-        apps.clear();
-        for (ApplicationInfo ai : pm.getInstalledApplications(0)) {
-            String pkg = ai.packageName;
-            if (pkg.equals(getPackageName())) continue;
-            if (!ai.enabled) continue;
-            if ((ai.flags & ApplicationInfo.FLAG_STOPPED) != 0) continue;
-
-            boolean sys = (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0
-                    && (ai.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
-                    && pm.getLaunchIntentForPackage(pkg) == null
-                    && pm.getLeanbackLaunchIntentForPackage(pkg) == null;
-            if (sys && !showSystem) continue;
-
-            AppItem a = new AppItem();
-            a.pkg = pkg;
-            a.info = ai;
-            a.system = sys;
-            CharSequence lbl = ai.loadLabel(pm);
-            a.label = lbl == null ? pkg : lbl.toString();
-
-            long last = 0;
-            Object s = seen.get(pkg);
-            if (s instanceof Long) last = (Long) s;
-            Long u = usage.get(pkg);
-            if (u != null && u > last) last = u;
-            a.last = last;
-            a.running = runningReliable && running.contains(pkg);
-            apps.add(a);
-        }
-
-        Collections.sort(apps, new Comparator<AppItem>() {
-            @Override
-            public int compare(AppItem x, AppItem y) {
-                if (x.running != y.running) return x.running ? -1 : 1;
-                if (x.last != y.last) return x.last > y.last ? -1 : 1;
-                return x.label.compareToIgnoreCase(y.label);
+        if (p >= 0 && p < rows.size()) {
+            Row cur = rows.get(p);
+            if (cur.type == T_APP) {
+                focusPkg = cur.app.pkg;
+            } else if (cur.type == T_ACTION) {
+                focusAction = cur.action;
             }
-        });
+        }
 
+        AppScanner.Scan scan = AppScanner.scan(this, showAll);
+        apps.clear();
+        apps.addAll(scan.apps);
+        usageAvailable = scan.usageAvailable;
+        restartedCount = scan.restarted;
+
+        // apps que já foram parados saem da lista e deixam de estar marcados
         Set<String> present = new HashSet<>();
-        for (AppItem a : apps) present.add(a.pkg);
+        for (AppScanner.AppEntry a : apps) {
+            present.add(a.pkg);
+            if (a.isProtected) selected.remove(a.pkg);
+        }
         selected.retainAll(present);
 
-        rows.notifyDataSetChanged();
-
-        if (selPkg != null) {
-            for (int i = 0; i < apps.size(); i++) {
-                if (apps.get(i).pkg.equals(selPkg)) {
-                    list.setSelection(i);
-                    break;
-                }
+        if (preselect) {
+            preselect = false;
+            for (AppScanner.AppEntry a : apps) {
+                if (!a.isProtected && !a.system && !a.hidden) selected.add(a.pkg);
             }
-        } else if (selAction >= 0) {
-            list.setSelection(apps.size() + selAction);
         }
 
+        buildRows();
+        adapter.notifyDataSetChanged();
+
+        int target = -1;
+        if (firstFocus) {
+            firstFocus = false;
+            target = indexOfAction(A_FORCE);
+        } else if (focusPkg != null) {
+            target = indexOfApp(focusPkg);
+            if (target < 0) target = indexOfAction(A_FORCE);
+        } else if (focusAction >= 0) {
+            target = indexOfAction(focusAction);
+        }
+        if (target >= 0) list.setSelection(target);
+
+        updateStatus();
+    }
+
+    private void buildRows() {
+        rows.clear();
+        long now = System.currentTimeMillis();
+        List<AppScanner.AppEntry> running = new ArrayList<>();
+        List<AppScanner.AppEntry> hour = new ArrayList<>();
+        List<AppScanner.AppEntry> day = new ArrayList<>();
+        List<AppScanner.AppEntry> old = new ArrayList<>();
+        List<AppScanner.AppEntry> prot = new ArrayList<>();
+        for (AppScanner.AppEntry a : apps) {
+            if (a.isProtected) {
+                prot.add(a);
+            } else if (a.running) {
+                running.add(a);
+            } else if (a.last > 0 && now - a.last <= 3600000L) {
+                hour.add(a);
+            } else if (a.last > 0 && now - a.last <= 86400000L) {
+                day.add(a);
+            } else {
+                old.add(a);
+            }
+        }
+        addSection("Rodando agora", running);
+        addSection("Usados na última hora", hour);
+        addSection("Hoje", day);
+        addSection("Mais antigos", old);
+        addSection("Protegidos", prot);
+
+        Row h = new Row();
+        h.type = T_HEADER;
+        h.text = "Ações";
+        rows.add(h);
+        for (int k = 0; k < A_COUNT; k++) {
+            Row r = new Row();
+            r.type = T_ACTION;
+            r.action = k;
+            rows.add(r);
+        }
+    }
+
+    private void addSection(String title, List<AppScanner.AppEntry> items) {
+        if (items.isEmpty()) return;
+        Row h = new Row();
+        h.type = T_HEADER;
+        h.text = title + " (" + items.size() + ")";
+        rows.add(h);
+        for (AppScanner.AppEntry a : items) {
+            Row r = new Row();
+            r.type = T_APP;
+            r.app = a;
+            rows.add(r);
+        }
+    }
+
+    private int indexOfApp(String pkg) {
+        for (int i = 0; i < rows.size(); i++) {
+            Row r = rows.get(i);
+            if (r.type == T_APP && r.app.pkg.equals(pkg)) return i;
+        }
+        return -1;
+    }
+
+    private int indexOfAction(int action) {
+        for (int i = 0; i < rows.size(); i++) {
+            Row r = rows.get(i);
+            if (r.type == T_ACTION && r.action == action) return i;
+        }
+        return -1;
+    }
+
+    private void updateStatus() {
         StringBuilder st = new StringBuilder();
-        st.append(apps.size()).append(" apps abertos e ainda não parados");
+        st.append(apps.size()).append(" apps abertos  •  ").append(selected.size()).append(" marcados");
+        if (restartedCount > 0) st.append("  •  ").append(restartedCount).append(" voltaram sozinhos");
         if (!AppKillerService.isEnabled()) st.append("  •  acessibilidade desligada");
         if (!report.isEmpty()) st.append("\n").append(report);
         status.setText(st.toString());
@@ -456,29 +546,42 @@ public class RecentsActivity extends Activity {
     // ---------------------------------------------------------------- ações
 
     private void onRowClick(int position) {
-        if (position < apps.size()) {
-            String pkg = apps.get(position).pkg;
-            if (!selected.remove(pkg)) selected.add(pkg);
-            rows.notifyDataSetChanged();
+        if (position < 0 || position >= rows.size()) return;
+        Row r = rows.get(position);
+        if (r.type == T_APP) {
+            if (r.app.isProtected) {
+                toast(r.app.label + " está protegido. Segure OK para desproteger.");
+                return;
+            }
+            if (!selected.remove(r.app.pkg)) selected.add(r.app.pkg);
+            adapter.notifyDataSetChanged();
+            updateStatus();
             return;
         }
-        switch (position - apps.size()) {
+        if (r.type != T_ACTION) return;
+        switch (r.action) {
             case A_FORCE:
                 runForceStop();
+                break;
+            case A_CLEAN:
+                runCleanAll();
                 break;
             case A_QUICK:
                 runQuickKill();
                 break;
             case A_SELECT:
-                if (!apps.isEmpty() && selected.size() == apps.size()) {
+                if (allSelected()) {
                     selected.clear();
                 } else {
-                    for (AppItem a : apps) selected.add(a.pkg);
+                    for (AppScanner.AppEntry a : apps) {
+                        if (!a.isProtected) selected.add(a.pkg);
+                    }
                 }
-                rows.notifyDataSetChanged();
+                adapter.notifyDataSetChanged();
+                updateStatus();
                 break;
             case A_SYSTEM:
-                showSystem = !showSystem;
+                showAll = !showAll;
                 reload();
                 break;
             case A_DIAG:
@@ -495,17 +598,42 @@ public class RecentsActivity extends Activity {
         }
     }
 
+    private void toggleProtect(AppScanner.AppEntry a) {
+        boolean now = !a.isProtected;
+        Protection.set(this, a.pkg, now);
+        if (now) selected.remove(a.pkg);
+        toast(a.label + (now ? " protegido" : " desprotegido"));
+        reload();
+    }
+
     private List<String> selectedInListOrder() {
         List<String> order = new ArrayList<>();
-        for (AppItem a : apps) {
-            if (selected.contains(a.pkg)) order.add(a.pkg);
+        for (AppScanner.AppEntry a : apps) {
+            if (selected.contains(a.pkg) && !a.isProtected) order.add(a.pkg);
         }
         return order;
     }
 
+    /** Apps que o "Limpar tudo" para: tudo que é visível, não protegido e não está oculto. */
+    private List<String> cleanable() {
+        List<String> out = new ArrayList<>();
+        for (AppScanner.AppEntry a : apps) {
+            if (!a.isProtected && !a.system && !a.hidden) out.add(a.pkg);
+        }
+        return out;
+    }
+
     private void runForceStop() {
-        if (selected.isEmpty()) {
-            toast("Marque apps com OK primeiro.");
+        startRun(selectedInListOrder(), "Marque apps com OK primeiro.");
+    }
+
+    private void runCleanAll() {
+        startRun(cleanable(), "Nada para limpar.");
+    }
+
+    private void startRun(List<String> order, String emptyMessage) {
+        if (order.isEmpty()) {
+            toast(emptyMessage);
             return;
         }
         if (!AppKillerService.isEnabled()) {
@@ -518,20 +646,20 @@ public class RecentsActivity extends Activity {
             toast("Já tem uma execução em andamento.");
             return;
         }
-        List<String> order = selectedInListOrder();
         selected.clear();
         report = "";
         AppKillerService.start(order);
     }
 
     private void runQuickKill() {
-        if (selected.isEmpty()) {
+        List<String> order = selectedInListOrder();
+        if (order.isEmpty()) {
             toast("Marque apps com OK primeiro.");
             return;
         }
         ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
         int n = 0;
-        for (String pkg : new ArrayList<>(selected)) {
+        for (String pkg : order) {
             try {
                 am.killBackgroundProcesses(pkg);
                 n++;
@@ -551,8 +679,9 @@ public class RecentsActivity extends Activity {
             return;
         }
         String pkg = null;
-        if (!selected.isEmpty()) {
-            pkg = selectedInListOrder().get(0);
+        List<String> sel = selectedInListOrder();
+        if (!sel.isEmpty()) {
+            pkg = sel.get(0);
         } else if (!apps.isEmpty()) {
             pkg = apps.get(0).pkg;
         }
@@ -576,7 +705,7 @@ public class RecentsActivity extends Activity {
     }
 
     private void showDump(String text) {
-        Set<String> run = runningPackages();
+        Set<String> run = AppScanner.runningPackages(this);
         StringBuilder sb = new StringBuilder();
         sb.append("Processos visíveis a este app: ").append(run.size()).append('\n');
         if (run.size() <= 12) sb.append(run).append('\n');
@@ -601,9 +730,17 @@ public class RecentsActivity extends Activity {
 
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
-        if (keyCode == KeyEvent.KEYCODE_MENU) {
-            runForceStop();
-            return true;
+        if (keyCode == KeyEvent.KEYCODE_MENU || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+            int p = list.getSelectedItemPosition();
+            Row r = (p >= 0 && p < rows.size()) ? rows.get(p) : null;
+            if (r != null && r.type == T_APP) {
+                toggleProtect(r.app);
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_MENU) {
+                runForceStop();
+                return true;
+            }
         }
         return super.onKeyUp(keyCode, event);
     }
