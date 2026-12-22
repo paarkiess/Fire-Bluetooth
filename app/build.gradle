@@ -11,8 +11,19 @@ android {
         minSdk 22
         // 28 = Android 9 (Fire OS 7). Evita as permissões novas do Android 12.
         targetSdk 28
-        versionCode 1
-        versionName '1.0'
+        versionCode 3
+        versionName '1.2'
+    }
+
+    // Chave fixa: toda compilação sai com a mesma assinatura, então o APK novo
+    // atualiza o antigo sem desinstalar (e sem perder a acessibilidade ligada).
+    signingConfigs {
+        debug {
+            storeFile file('debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
     }
 
     compileOptions {
