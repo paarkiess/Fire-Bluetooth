@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="accessibility_service_label">Recentes</string>
-    <string name="accessibility_service_description">Permite ao Recentes abrir as informações de cada app e tocar em Forçar a interrupção por você, e registrar qual app foi aberto por último.</string>
-</resources>
