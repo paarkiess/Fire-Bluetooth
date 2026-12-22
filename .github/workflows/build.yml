@@ -30,8 +30,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk FireBluetooth.apk
+          cp bluetooth/build/outputs/apk/debug/bluetooth-debug.apk FireBluetooth.apk
+          cp recents/build/outputs/apk/debug/recents-debug.apk FireRecentes.apk
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest FireBluetooth.apk \
+          gh release create latest FireBluetooth.apk FireRecentes.apk \
             --title "Última versão" \
-            --notes "APK de debug gerado automaticamente."
+            --notes "APKs de debug gerados automaticamente."
